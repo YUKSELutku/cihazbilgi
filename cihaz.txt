@@ -1,0 +1,63 @@
+$computer = Get-CimInstance -ClassName Win32_ComputerSystem
+$operatingSystem = Get-CimInstance -ClassName Win32_OperatingSystem
+
+$windowsLicense = Get-CimInstance -ClassName SoftwareLicensingProduct |
+    Where-Object {
+        $_.PartialProductKey -and
+        $_.Name -like "Windows*"
+    } |
+    Select-Object -First 1
+
+$network = Get-NetIPConfiguration |
+    Where-Object {
+        $_.NetAdapter.Status -eq "Up" -and
+        $_.IPv4Address -ne $null -and
+        $_.IPv4Address.IPAddress -notlike "169.254.*"
+    } |
+    Select-Object -First 1
+
+$officeRegistryPaths = @(
+    "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*"
+    "HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"
+)
+
+$office = Get-ItemProperty -Path $officeRegistryPaths -ErrorAction SilentlyContinue |
+    Where-Object {
+        $_.DisplayName -match "Microsoft 365|Microsoft Office"
+    } |
+    Select-Object -First 1
+
+$result = [PSCustomObject]@{
+    CihazAdi      = $env:COMPUTERNAME
+    Kullanici     = $computer.UserName
+    Marka         = $computer.Manufacturer
+    Model         = $computer.Model
+    IPAdresi      = if ($network) {
+        $network.IPv4Address.IPAddress
+    } else {
+        "Bulunamadi"
+    }
+    Gateway       = if ($network.IPv4DefaultGateway) {
+        $network.IPv4DefaultGateway.NextHop
+    } else {
+        "Bulunamadi"
+    }
+    WindowsSurumu = $operatingSystem.Caption
+    WindowsLisans = if ($windowsLicense.LicenseStatus -eq 1) {
+        "Lisansli"
+    } else {
+        "Lisanssiz veya kontrol edilmeli"
+    }
+    Office        = if ($office) {
+        $office.DisplayName
+    } else {
+        "Office bulunamadi"
+    }
+    OfficeSurumu  = if ($office) {
+        $office.DisplayVersion
+    } else {
+        "-"
+    }
+}
+
+$result | Format-List
