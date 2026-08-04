@@ -1,0 +1,241 @@
+$computer = Get-CimInstance -ClassName Win32_ComputerSystem
+$operatingSystem = Get-CimInstance -ClassName Win32_OperatingSystem
+$bios = Get-CimInstance -ClassName Win32_BIOS
+$processor = Get-CimInstance -ClassName Win32_Processor | Select-Object -First 1
+
+$windowsLicense = Get-CimInstance -ClassName SoftwareLicensingProduct |
+    Where-Object {
+        $_.PartialProductKey -and
+        $_.Name -like "Windows*"
+    } |
+    Select-Object -First 1
+
+$network = Get-NetIPConfiguration |
+    Where-Object {
+        $_.NetAdapter.Status -eq "Up" -and
+        $_.IPv4Address -ne $null -and
+        $_.IPv4Address.IPAddress -notlike "169.254.*"
+    } |
+    Select-Object -First 1
+
+$networkAdapter = if ($network) {
+    Get-NetAdapter -InterfaceIndex $network.InterfaceIndex -ErrorAction SilentlyContinue
+}
+
+$ipInterface = if ($network) {
+    Get-NetIPInterface `
+        -InterfaceIndex $network.InterfaceIndex `
+        -AddressFamily IPv4 `
+        -ErrorAction SilentlyContinue
+}
+
+$officeRegistryPaths = @(
+    "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*"
+    "HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"
+)
+
+$office = Get-ItemProperty `
+    -Path $officeRegistryPaths `
+    -ErrorAction SilentlyContinue |
+    Where-Object {
+        $_.DisplayName -match "Microsoft 365|Microsoft Office"
+    } |
+    Select-Object -First 1
+
+$disk = Get-CimInstance Win32_LogicalDisk |
+    Where-Object {
+        $_.DeviceID -eq $env:SystemDrive
+    } |
+    Select-Object -First 1
+
+$lastBoot = $operatingSystem.LastBootUpTime
+$uptime = (Get-Date) - $lastBoot
+
+# Yazıcı bilgilerini topla
+$printers = Get-Printer -ErrorAction SilentlyContinue |
+    ForEach-Object {
+        $printer = $_
+
+        $port = Get-PrinterPort `
+            -Name $printer.PortName `
+            -ErrorAction SilentlyContinue
+
+        $printerIp = if ($port.PrinterHostAddress) {
+            $port.PrinterHostAddress
+        }
+        elseif ($printer.PortName -match '^\\\\') {
+            "Paylasimli yazici"
+        }
+        elseif ($printer.PortName -match '^USB') {
+            "USB yazici"
+        }
+        elseif ($printer.PortName -match '^WSD') {
+            "WSD portu - IP dogrudan gorunmeyebilir"
+        }
+        else {
+            "IP bulunamadi"
+        }
+
+        [PSCustomObject]@{
+            YaziciAdi        = $printer.Name
+            Surucu           = $printer.DriverName
+            PortAdi          = $printer.PortName
+            IPAdresi         = $printerIp
+            PortNumarasi     = if ($port.PortNumber) {
+                $port.PortNumber
+            } else {
+                "-"
+            }
+            Protokol         = if ($port.Protocol -eq 1) {
+                "RAW"
+            } elseif ($port.Protocol -eq 2) {
+                "LPR"
+            } else {
+                "USB, WSD veya paylasimli"
+            }
+            SNMPAktif        = if ($null -ne $port.SNMPEnabled) {
+                $port.SNMPEnabled
+            } else {
+                "-"
+            }
+            SNMPCommunity    = if ($port.SNMPCommunity) {
+                $port.SNMPCommunity
+            } else {
+                "-"
+            }
+            Paylasimli       = $printer.Shared
+            PaylasimAdi      = if ($printer.ShareName) {
+                $printer.ShareName
+            } else {
+                "-"
+            }
+            Varsayilan       = $printer.Default
+            YaziciDurumu     = $printer.PrinterStatus
+            IsDurumu         = $printer.JobCount
+            Konum            = if ($printer.Location) {
+                $printer.Location
+            } else {
+                "-"
+            }
+            Aciklama         = if ($printer.Comment) {
+                $printer.Comment
+            } else {
+                "-"
+            }
+            BilgisayarAdi    = $printer.ComputerName
+            Type             = $printer.Type
+            RenderlemeModu   = $printer.RenderingMode
+        }
+    }
+
+$result = [PSCustomObject]@{
+    CihazAdi          = $env:COMPUTERNAME
+    Kullanici         = $computer.UserName
+    Marka             = $computer.Manufacturer
+    Model             = $computer.Model
+    SeriNo            = $bios.SerialNumber
+
+    Domain            = $computer.Domain
+    DomaineBagli      = if ($computer.PartOfDomain) {
+        "Evet"
+    } else {
+        "Hayir"
+    }
+
+    Islemci           = $processor.Name
+    RAMGB             = [math]::Round($computer.TotalPhysicalMemory / 1GB, 2)
+
+    DiskToplamGB      = if ($disk) {
+        [math]::Round($disk.Size / 1GB, 2)
+    } else {
+        "-"
+    }
+
+    DiskBosGB         = if ($disk) {
+        [math]::Round($disk.FreeSpace / 1GB, 2)
+    } else {
+        "-"
+    }
+
+    AgAdaptoru        = if ($networkAdapter) {
+        $networkAdapter.Name
+    } else {
+        "Bulunamadi"
+    }
+
+    MACAdresi         = if ($networkAdapter) {
+        $networkAdapter.MacAddress
+    } else {
+        "Bulunamadi"
+    }
+
+    IPAdresi          = if ($network) {
+        $network.IPv4Address.IPAddress
+    } else {
+        "Bulunamadi"
+    }
+
+    Prefix            = if ($network) {
+        $network.IPv4Address.PrefixLength
+    } else {
+        "-"
+    }
+
+    Gateway           = if ($network.IPv4DefaultGateway) {
+        $network.IPv4DefaultGateway.NextHop
+    } else {
+        "Bulunamadi"
+    }
+
+    DNS               = if ($network.DNSServer.ServerAddresses) {
+        $network.DNSServer.ServerAddresses -join ", "
+    } else {
+        "Bulunamadi"
+    }
+
+    DHCP              = if ($ipInterface.Dhcp -eq "Enabled") {
+        "Acik"
+    } elseif ($ipInterface) {
+        "Kapali"
+    } else {
+        "Bulunamadi"
+    }
+
+    WindowsSurumu     = $operatingSystem.Caption
+    WindowsMimari     = $operatingSystem.OSArchitecture
+    WindowsBuild      = $operatingSystem.BuildNumber
+
+    WindowsLisans     = if ($windowsLicense.LicenseStatus -eq 1) {
+        "Lisansli"
+    } else {
+        "Lisanssiz veya kontrol edilmeli"
+    }
+
+    Office            = if ($office) {
+        $office.DisplayName
+    } else {
+        "Office bulunamadi"
+    }
+
+    OfficeSurumu      = if ($office) {
+        $office.DisplayVersion
+    } else {
+        "-"
+    }
+
+    SonAcilis         = $lastBoot
+    CalismaSuresi     = "$($uptime.Days) gun $($uptime.Hours) saat"
+
+    YaziciSayisi      = @($printers).Count
+}
+
+Write-Host "`n=== CIHAZ BILGILERI ===" -ForegroundColor Cyan
+$result | Format-List
+
+Write-Host "`n=== YAZICI BILGILERI ===" -ForegroundColor Cyan
+
+if ($printers) {
+    $printers | Format-List
+} else {
+    Write-Host "Yazici bulunamadi."
+}
